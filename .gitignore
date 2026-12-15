@@ -1,0 +1,7 @@
+# Local backups and downloaded module/APK files
+backups/
+artifacts/
+*.apk
+*.zip
+*.log
+.DS_Store
