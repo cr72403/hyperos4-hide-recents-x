@@ -3,6 +3,8 @@
 > 在 HyperOS 4 / Android 17 上，用 **Zygisk Next + LSPosed + HyperChanger** 隐藏最近任务页底部的小圆叉（“清理任务”按钮）。
 >
 > 实测设备：REDMI K90 Ultra（`warsaw`）；系统：`OS4.0.11.0.XHPCNXM`；Magisk 31.1；Zygisk Next 1.5.3；LSPosed 2.2.2 (7954)；HyperChanger 1.2.3。
+>
+> 文末附「隐藏环境共存」方案：可把 HyperChanger 的作用域从默认 37 个已安装包收窄到只注入桌面 `com.miui.home`，避免向支付宝、微信、银行等 App 注入模块。
 
 ![隐藏前 / 隐藏后](screenshots/07-recents-x-hidden.png)
 
@@ -51,7 +53,8 @@ Loaded HyperOS Runtime native module btm.m.os4.systemuihook (libhyperpatch.so)
 ├── LICENSE
 ├── scripts/
 │   ├── switch-to-lsposed.sh
-│   └── restore-vector.sh
+│   ├── restore-vector.sh
+│   └── narrow-hyperchanger-scope.py
 └── screenshots/
     ├── 04-hyperchanger-mode.png
     └── 07-recents-x-hidden.png
@@ -59,6 +62,7 @@ Loaded HyperOS Runtime native module btm.m.os4.systemuihook (libhyperpatch.so)
 
 - `switch-to-lsposed.sh`：手机侧 root 脚本，安装 Zygisk Next + LSPosed，关闭 Magisk 自带 Zygisk，禁用旧 Vector，并把现有 `/data/adb/lspd` 移到 `/data/adb/lspd.vector.bak.<时间戳>`。
 - `restore-vector.sh`：手机侧 root 回退脚本，删除 ZN + LSPosed，重新启用 Vector，恢复最近的 `/data/adb/lspd.vector.bak.*`，并把 Magisk `zygisk` 设回 1。
+- `narrow-hyperchanger-scope.py`：电脑侧脚本（需要 `adb` 和 Python 3），在 LSPosed 停止运行时修改 `/data/adb/lspd/config/modules_config.db`，把 HyperChanger 的作用域收窄为只有 `com.miui.home`。
 
 ## 安装
 
@@ -122,7 +126,37 @@ adb install -r /data/local/tmp/LSPosedManager.apk
    - 可选值：`0` 不隐藏，`1` 保留功能，`2` 不保留功能。
 4. 再重启一次，打开最近任务。
 
-> HyperChanger 使用模块自身的静态作用域（本次实测为 38 个包），不需要在 LSPosed Manager 里只勾 `com.miui.home`；只勾单个包可能不生效。LSPosed 日志里其他系统组件（如相机、控制中心）的 Hook 报错与隐藏 X 无关，只要系统能正常开机和使用即可。
+> HyperChanger 的 `META-INF/xposed/scope.list` 声明了 58 个包，并在 `META-INF/xposed/module.prop` 中设置了 `staticScope=true`；本机 LSPosed DB 实际写入了其中已安装的 37 个包。LSPosed Manager 不允许编辑静态作用域，所以不要尝试在 Manager 里手动只勾 `com.miui.home`。如果你需要把作用域收窄，请看下一节。LSPosed 日志里其他系统组件（如相机、控制中心）的 Hook 报错与隐藏 X 无关，只要系统能正常开机和使用即可。
+
+## 可选：收窄作用域（与隐藏环境共存）
+
+HyperChanger 默认的静态作用域包含 `com.eg.android.AlipayGphone`、`com.tencent.mm`、`cmb.pb`、`com.google.android.gms`、`system` 等敏感进程。如果这台手机同时做了 root/环境隐藏（面向银行、支付、政务类 App），向这些 App 注入 Xposed 模块本身就是明显的检测点。
+
+实测可以把作用域收窄到只剩桌面 `com.miui.home`，并且重启后不会回弹：
+
+- 只保留 `scope` 表中 `btm.m.os4.systemuihook → com.miui.home` 一条记录；
+- 重启后 LSPosed 日志只向 `com.miui.home` 加载 `libhyperpatch.so` / `libhyperchanger_dock.so` / `libhyperchanger_folder.so`；
+- 最近任务底部的 X 仍然隐藏，支付宝/建行/学信网进程里没有 LSPosed/HyperChanger 痕迹。
+
+步骤（LSPosed 模块禁用后 daemon 不运行，才能安全改库）：
+
+```bash
+# 1. 禁用 LSPosed 模块并重启
+adb shell "su -c 'touch /data/adb/modules/zygisk_lsposed/disable'"
+adb reboot
+# 等手机启动完成
+
+# 2. 收窄作用域（自动备份原 DB，修改并回读校验）
+python3 scripts/narrow-hyperchanger-scope.py
+
+# 3. 重新启用 LSPosed 并重启
+adb shell "su -c 'rm -f /data/adb/modules/zygisk_lsposed/disable'"
+adb reboot
+```
+
+脚本会先在电脑上备份原始数据库，检查 LSPosed 确实处于禁用状态且 `lspd` 没在运行，然后删除多余的 `scope` 记录、把 `com.miui.home` 保留下来，checkpoint 后推回设备并回读校验；如果作用域已经是只有 `com.miui.home`，会直接退出不做修改。
+
+> 注意：如果之后更新/重装 HyperChanger、重装 LSPosed 或重置 LSPosed 的作用域配置，LSPosed 可能按 `scope.list` 重新写入 37 个已安装包；此时重新执行上面的步骤即可。修改前请保留数据库备份。
 
 ## 验证
 
@@ -134,10 +168,11 @@ adb install -r /data/local/tmp/LSPosedManager.apk
 
 ```bash
 adb shell "su -c 'grep -i \"Loaded HyperOS Runtime\" /data/adb/lspd/log/verbose_*.log | tail -20'"
-adb shell "su -c 'grep libhyperpatch /proc/\$(pidof com.miui.home)/maps'"
 ```
 
-第二条命令应能查到 `libhyperpatch.so`。如果查不到，说明桌面进程没有加载 HyperChanger，先检查：
+日志中应出现 `Loaded HyperOS Runtime native module btm.m.os4.systemuihook (libhyperpatch.so)`，通常还会同时看到 `libhyperchanger_dock.so` 和 `libhyperchanger_folder.so`；它的 UID/PID 应对应 `com.miui.home`。收窄作用域后，日志里不应再出现其他 App 加载 HyperChanger 的记录。
+
+如果日志里没有 `Loaded HyperOS Runtime`，说明桌面进程没有加载 HyperChanger，先检查：
 
 - LSPosed Manager 中 HyperChanger 是否已启用；
 - Magisk 的 `zygisk` 是否为 `0`，ZN 是否在运行；
@@ -173,7 +208,7 @@ adb reboot
 ## 设计取舍 / 已知限制
 
 - 这里使用的是 HyperChanger 的「不保留功能」模式；它会把清除按钮完全隐藏，而不是保留一个可点击的清理入口。
-- HyperChanger 的静态作用域较宽（38 个包），目前无法在 LSPosed Manager 中单独收窄到 `com.miui.home`。要收窄需要修改模块或换用其他支持作用域配置的方案。
+- HyperChanger 的静态作用域默认较宽（`scope.list` 声明 58 个包，本机 LSPosed DB 写入 37 个已安装包）；LSPosed Manager 不允许直接编辑静态作用域。可以按「可选：收窄作用域」一节，在 LSPosed 停止运行时修改 `modules_config.db` 的 `scope` 表，只保留 `com.miui.home`。已实测重启后不回弹；但更新/重装模块或重置 LSPosed 配置后可能需要重新收窄。
 - HyperOS 4 的 `hyos_spawner` 运行时与标准 Zygote 注入不同，Vector v2.2 + Magisk Zygisk 的组合在这台设备上已验证无效。
 - 本仓库不包含 HyperChanger 源码或 APK；仅记录已验证的安装/回退路径和现象。
 
